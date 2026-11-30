@@ -77,7 +77,7 @@ class FakeTransport:
         self.writes: list[tuple[int, bool]] = []
         self.closed = False
         self.write_error: Exception | None = None
-        self.output_read_error: OSError | None = None
+        self.output_read_error: Exception | None = None
 
     def read_inputs(self, count: int) -> tuple[bool, ...]:
         self.input_reads.append(count)
@@ -118,6 +118,14 @@ def _config(**overrides) -> SimpleNamespace:
 
 
 class ZlanProtocolTests(unittest.TestCase):
+    def test_closed_socket_is_a_communication_error(self) -> None:
+        socket = FakeSocket(b"")
+        transport = ModbusTcpTransport(
+            "tcp://192.168.1.20:502", 1.0, 1, lambda *_: socket,
+        )
+        with self.assertRaises(ConnectionError):
+            transport.read_outputs(4)
+
     def test_tcp_endpoint_requires_internal_transport_address_format(self) -> None:
         self.assertEqual(
             tcp_endpoint("tcp://192.168.1.20:502"),
@@ -300,6 +308,32 @@ class ZlanBackendTests(unittest.TestCase):
         with self.assertRaisesRegex(InstrumentError, "DO reply timed out") as error:
             controller.read_status()
         self.assertEqual(error.exception.code, "ZLAN_STATUS_READ_FAILED")
+
+    def test_invalid_status_and_write_responses_do_not_close_or_reconnect(self) -> None:
+        transport = FakeTransport()
+        controller = ZlanRelayController(_config(), lambda *_: transport)
+        controller.open()
+        transport.output_read_error = ZlanProtocolError("invalid status")
+        with self.assertRaises(InstrumentError) as caught:
+            controller.read_status()
+        self.assertEqual(caught.exception.code, "ZLAN_INVALID_RESPONSE")
+        self.assertFalse(transport.closed)
+        transport.output_read_error = None
+        transport.write_error = ZlanProtocolError("invalid echo")
+        with self.assertRaises(InstrumentError) as caught:
+            controller.execute_sequence_command("compressor_on")
+        self.assertEqual(caught.exception.code, "ZLAN_INVALID_RESPONSE")
+        self.assertEqual(transport.writes, [(1, True)])
+        self.assertFalse(transport.closed)
+        self.assertEqual(controller.read_status(), {"value": None})
+
+    def test_invalid_initial_status_is_not_a_connection_failure(self) -> None:
+        transport = FakeTransport()
+        transport.output_read_error = ZlanProtocolError("invalid status")
+        controller = ZlanRelayController(_config(), lambda *_: transport)
+        with self.assertRaises(InstrumentError) as caught:
+            controller.open()
+        self.assertEqual(caught.exception.code, "ZLAN_INVALID_RESPONSE")
 
     def test_mixed_status_io_budget_is_checked(self) -> None:
         with self.assertRaisesRegex(InstrumentError, "DI and DO status reads can take 30 s") as error:

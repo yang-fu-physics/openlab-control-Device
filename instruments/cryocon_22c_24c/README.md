@@ -14,7 +14,8 @@ USB 虚拟串口使用 `ASRL…::INSTR` 地址，8N1、LF 终止符，波特率�
 
 把完整目录放入 System Instruments 目录，在 Instrument Scanner 中选择资源、
 波特率、Loop 1 主温度和监视读数。只有 Loop 1 已使用所选输入、处于 RAMPP 且
-CONTROL ON 时才允许控制；连接只读验证，不自动切换输入或开启加热。
+CONTROL ON 时才允许控制；这些条件在 Set Temperature/Hold 前检查，未满足时仍可连接和读取。
+连接只读验证身份和响应格式，不自动切换输入或开启加热。
 
 每个物理实例使用自己的 `configs/pid/<instance-id>.toml`。
 `pid.example.toml` 是空模板，必须填入现场已经确认的参数，不能用测试夹具代替。
@@ -46,6 +47,8 @@ d_gain = 1.0
 
 - 完整状态用复合查询读取 A/B、Loop 1、控制状态、加热回读和量程；使用固件支持的
   `INPUT? A/B` 温度查询，斜坡状态支持 ON/OFF 和 YES/NO。
+- 温度 `----` 返回空读数；加热关闭、控制类型或输入尚未配置完成均不触发重连。
+  无有效温度或未开启控制时不会报告 ready，Set Temperature/Hold 仍会拒绝执行。
 - 实验测量行只查询所选主温度。辅助温度和加热读数在该行留空，不使用缓存冒充同步值；
   完整状态仍写入 `instrument_status.dat`。
 - Set Temperature 按目标温度选择 PID 段，逐项写入并回读 P、I、D、可选量程、速率，
@@ -55,6 +58,9 @@ d_gain = 1.0
   Temp A Maximum 始终限制物理输入 A，与主温度选择无关；主温度为 A 时，设温、Hold 与状态校验中的目标均不得高于 Temp A Maximum。
 - 通信失联沿核心重连机制处理；恢复后核对实际目标和速率。
 - **传感器曲线与软件 PID 表切换（Instrument Setup）**：通过主菜单 **Instrument → Instrument Setup…**（或右键点击底部温控卡片）按需打开独立窗口，不占用额外底部卡片也不在后台轮询。22C 支持切换 A/B、24C 支持切换 A/B/C/D 通道的出厂曲线（`ISENix`）或用户曲线（`USENix`），每次写入均回读确认；同时支持在 `configs/pid/` 目录内校验并切换软件侧 PID 表（自动持久化回 `configs/instruments/`，在下一次 `Set Temperature` / `Hold` 生效，不中断当前控温）。
+
+- 非法响应和写入回读不匹配直接报错，不重连、不重发；报警和读数故障保留通信会话，
+  后续轮询可在同一连接上恢复。
 
 请保留冷台现场 PID 文件和硬件独立过温保护。该模块不提供磁场，辅助温度不要再创建
 第二个连接到同一物理地址的仪表实例。
