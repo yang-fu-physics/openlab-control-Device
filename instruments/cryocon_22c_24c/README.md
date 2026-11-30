@@ -48,7 +48,8 @@ d_gain = 1.0
 - 完整状态用复合查询读取 A/B、Loop 1、控制状态、加热回读和量程；使用固件支持的
   `INPUT? A/B` 温度查询，斜坡状态支持 ON/OFF 和 YES/NO。
 - 温度 `----` 返回空读数；加热关闭、控制类型或输入尚未配置完成均不触发重连。
-  无有效温度或未开启控制时不会报告 ready，Set Temperature/Hold 仍会拒绝执行。
+  无有效主温度或未开启控制时不会报告 ready，Set Temperature/Hold 仍会拒绝执行。
+  辅助温度为空不影响 ready、Set Temperature 或 Hold；报警和 Temp A Maximum 检查仍生效。
 - 实验测量行只查询所选主温度。辅助温度和加热读数在该行留空，不使用缓存冒充同步值；
   完整状态仍写入 `instrument_status.dat`。
 - Set Temperature 按目标温度选择 PID 段，逐项写入并回读 P、I、D、可选量程、速率，

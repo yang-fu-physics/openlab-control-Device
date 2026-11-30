@@ -580,14 +580,14 @@ class Cryocon22C24CController(SystemInstrument):
             status.temperature_a,
             status.unit_a,
             status.alarm_a,
-            required=for_control,
+            required=for_control and self._primary_input == "A",
         )
         self._validate_channel(
             "B",
             status.temperature_b,
             status.unit_b,
             status.alarm_b,
-            required=for_control,
+            required=for_control and self._primary_input == "B",
         )
         if status.temperature_a is not None and status.temperature_a > self._monitor_max:
             raise SafetyViolation(

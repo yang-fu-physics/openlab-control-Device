@@ -690,6 +690,54 @@ class CryoconControllerTests(unittest.TestCase):
         transport.status = _status()
         self.assertEqual(controller.read_status()["value"], 4.2)
 
+    def test_missing_auxiliary_temperature_allows_ready_set_target_and_hold(self) -> None:
+        for primary in ("A", "B"):
+            with self.subTest(primary=primary):
+                auxiliary = "B" if primary == "A" else "A"
+                config = _config(auxiliary_readings=[f"temp_{auxiliary.lower()}"])
+                config.main_reading = f"temp_{primary.lower()}"
+                transport = FakeTransport(status=_status(
+                    temperature_a="4.2" if primary == "A" else "----",
+                    temperature_b="4.2" if primary == "B" else "----",
+                    source=primary,
+                ))
+                controller = self._controller(transport, config=config)
+                controller.open()
+                reading = controller.read_status()
+                self.assertTrue(reading["ready"])
+                self.assertIsNone(reading["auxiliary"][f"temp_{auxiliary.lower()}"])
+                controller.set_target(5, 1, control="loop_1")
+                self.assertEqual(transport.commands[-1], "LOOP 1:SETPT 5;SETPT?")
+                controller.hold(control="loop_1")
+                held = "4.2" if primary == "A" else "5.5"
+                self.assertEqual(transport.commands[-1], f"LOOP 1:SETPT {held};SETPT?")
+                self.assertFalse(transport.closed)
+
+    def test_missing_primary_temperature_blocks_set_target_and_hold(self) -> None:
+        for primary in ("A", "B"):
+            with self.subTest(primary=primary):
+                config = _config()
+                config.main_reading = f"temp_{primary.lower()}"
+                transport = FakeTransport(status=_status(
+                    temperature_a="----" if primary == "A" else "4.2",
+                    temperature_b="----" if primary == "B" else "4.2",
+                    source=primary,
+                ))
+                controller = self._controller(transport, config=config)
+                controller.open()
+                self.assertFalse(controller.read_status()["ready"])
+                for action in (
+                    lambda: controller.set_target(5, 1, control="loop_1"),
+                    lambda: controller.hold(control="loop_1"),
+                ):
+                    transport.commands.clear()
+                    with self.assertRaises(SafetyViolation) as caught:
+                        action()
+                    self.assertEqual(caught.exception.code, "CRYOCON_SENSOR_FAULT")
+                    self.assertEqual(caught.exception.context, primary)
+                    self.assertEqual(transport.commands, [STATUS_QUERY])
+                self.assertFalse(transport.closed)
+
     def test_inactive_control_states_can_be_read_but_cannot_control(self) -> None:
         for options in (
             {"control": "OFF"},
