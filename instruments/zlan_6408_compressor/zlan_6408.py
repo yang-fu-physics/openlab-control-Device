@@ -150,7 +150,7 @@ class ModbusTcpTransport:
             self._socket.settimeout(remaining)
             chunk = self._socket.recv(size - len(result))
             if not chunk:
-                raise ZlanProtocolError(
+                raise ConnectionError(
                     "TCP connection closed before the Modbus response completed"
                 )
             result.extend(chunk)

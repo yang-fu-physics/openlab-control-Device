@@ -74,10 +74,10 @@ class PyVisaTransport:
 class ControllerReadback:
     """一次复合查询得到的完整控制和监视状态。"""
 
-    temperature_a: float
+    temperature_a: float | None
     unit_a: str
     alarm_a: str
-    temperature_b: float
+    temperature_b: float | None
     unit_b: str
     alarm_b: str
     setpoint: float
@@ -122,10 +122,10 @@ def read_status(transport: QueryTransport) -> ControllerReadback:
             f"Status query returned {len(parts)} fields instead of 15: {response!r}"
         )
     return ControllerReadback(
-        temperature_a=_number(parts[0], "input A temperature"),
+        temperature_a=_temperature(parts[0], "input A temperature"),
         unit_a=parts[1],
         alarm_a=parts[2],
-        temperature_b=_number(parts[3], "input B temperature"),
+        temperature_b=_temperature(parts[3], "input B temperature"),
         unit_b=parts[4],
         alarm_b=parts[5],
         setpoint=_number(parts[6], "loop setpoint"),
@@ -142,7 +142,7 @@ def read_status(transport: QueryTransport) -> ControllerReadback:
 
 def read_temperature(
     transport: QueryTransport, channel: str,
-) -> tuple[float, str, str]:
+) -> tuple[float | None, str, str]:
     """Hold 前即时读取所选输入，不依赖前面板缓存。"""
 
     response = transport.query(f"INPUT? {channel};:INPUT {channel}:UNITS?;ALARM?")
@@ -151,13 +151,13 @@ def read_temperature(
         raise CryoconProtocolError(
             f"Input {channel} query returned {len(parts)} fields instead of 3: {response!r}"
         )
-    return _number(parts[0], f"input {channel} temperature"), parts[1], parts[2]
+    return _temperature(parts[0], f"input {channel} temperature"), parts[1], parts[2]
 
 
-def read_measurement_temperature(transport: QueryTransport, channel: str) -> float:
+def read_measurement_temperature(transport: QueryTransport, channel: str) -> float | None:
     """只读取写实验数据所需的主温度，不附带状态或其他通道查询。"""
 
-    return _number(
+    return _temperature(
         transport.query(f"INPUT? {channel}"),
         f"input {channel} measurement temperature",
     )
@@ -255,6 +255,14 @@ def write_channel_sensor_index_and_readback(
             f"Input {ch} {command_key} readback {response!r} does not match requested {index}"
         )
     return actual
+
+
+def _temperature(value: str, label: str) -> float | None:
+    """仪表的 ---- 表示无温度读数，通信仍然正常。"""
+
+    if value.strip().rstrip(";").strip() == "----":
+        return None
+    return _number(value, label)
 
 
 def _number(value: Any, label: str) -> float:

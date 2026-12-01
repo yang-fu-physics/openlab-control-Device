@@ -282,6 +282,7 @@ class CryoconControllerTests(unittest.TestCase):
         self.assertEqual(
             transport.commands,
             [
+                STATUS_QUERY,
                 "LOOP 1:PGAIN 2;PGAIN?",
                 "LOOP 1:IGAIN 8;IGAIN?",
                 "LOOP 1:DGAIN 2;DGAIN?",
@@ -305,9 +306,9 @@ class CryoconControllerTests(unittest.TestCase):
             with self.subTest(target=target):
                 transport.commands.clear()
                 controller.set_target(target, 1.0, control="loop_1")
-                self.assertEqual(len(transport.commands), 5)
-                self.assertFalse(any("RANGE" in command for command in transport.commands))
-                self.assertEqual(transport.commands[:3], [
+                self.assertEqual(len(transport.commands), 6)
+                self.assertFalse(any("RANGE" in command for command in transport.commands[1:]))
+                self.assertEqual(transport.commands[1:4], [
                     f"LOOP 1:{parameter} {gain:g};{parameter}?"
                     for parameter, gain in zip(("PGAIN", "IGAIN", "DGAIN"), expected)
                 ])
@@ -334,19 +335,19 @@ class CryoconControllerTests(unittest.TestCase):
 
         transport.commands.clear()
         controller.set_target(9.999, 1.0, control="loop_1")
-        self.assertEqual(transport.commands[0], "LOOP 1:PGAIN 1;PGAIN?")
+        self.assertEqual(transport.commands[1], "LOOP 1:PGAIN 1;PGAIN?")
 
         transport.commands.clear()
         controller.set_target(10.0, 1.0, control="loop_1")
-        self.assertEqual(transport.commands[0], "LOOP 1:PGAIN 1;PGAIN?")
+        self.assertEqual(transport.commands[1], "LOOP 1:PGAIN 1;PGAIN?")
 
         transport.commands.clear()
         controller.set_target(10.001, 1.0, control="loop_1")
-        self.assertEqual(transport.commands[0], "LOOP 1:PGAIN 2;PGAIN?")
+        self.assertEqual(transport.commands[1], "LOOP 1:PGAIN 2;PGAIN?")
 
         transport.commands.clear()
         controller.set_target(400.0, 1.0, control="loop_1")
-        self.assertEqual(transport.commands[0], "LOOP 1:PGAIN 2;PGAIN?")
+        self.assertEqual(transport.commands[1], "LOOP 1:PGAIN 2;PGAIN?")
 
     def test_hold_uses_fresh_b_reading_and_never_turns_output_off(self) -> None:
         transport = FakeTransport()
@@ -357,7 +358,7 @@ class CryoconControllerTests(unittest.TestCase):
         controller.hold(control="loop_1")
 
         self.assertEqual(
-            transport.commands[0],
+            transport.commands[1],
             "INPUT? B;:INPUT B:UNITS?;ALARM?",
         )
         self.assertEqual(transport.commands[-1], "LOOP 1:SETPT 5.5;SETPT?")
@@ -373,11 +374,12 @@ class CryoconControllerTests(unittest.TestCase):
         ):
             with self.subTest(code=code):
                 controller = self._controller(FakeTransport(status=response))
+                controller.open()
                 with self.assertRaises(SafetyViolation) as captured:
-                    controller.open()
+                    controller.read_status()
                 self.assertEqual(captured.exception.code, code)
 
-    def test_write_readback_mismatch_has_uncertain_result_and_is_not_replayed(self) -> None:
+    def test_write_readback_mismatch_is_reported_directly_and_is_not_replayed(self) -> None:
         transport = FakeTransport(mismatch_parameter="IGAIN")
         controller = self._controller(transport)
         controller.open()
@@ -386,10 +388,12 @@ class CryoconControllerTests(unittest.TestCase):
         with self.assertRaises(InstrumentError) as captured:
             controller.set_target(5.0, 1.0, control="loop_1")
 
-        self.assertEqual(captured.exception.code, "INSTRUMENT_WRITE_RESULT_UNKNOWN")
+        self.assertEqual(captured.exception.code, "CRYOCON_INVALID_READBACK")
+        self.assertFalse(transport.closed)
         self.assertEqual(
             transport.commands,
             [
+                STATUS_QUERY,
                 "LOOP 1:PGAIN 1;PGAIN?",
                 "LOOP 1:IGAIN 4;IGAIN?",
             ],
@@ -418,7 +422,7 @@ class CryoconControllerTests(unittest.TestCase):
 
         short_budget = _config()
         short_budget.operation_timeout_seconds = 7.5
-        with self.assertRaisesRegex(InstrumentError, "seven VISA I/O timeouts") as error:
+        with self.assertRaisesRegex(InstrumentError, "eight VISA I/O timeouts") as error:
             self._controller(FakeTransport(), config=short_budget)
         self.assertEqual(error.exception.code, "INSTRUMENT_IO_TIMEOUT_TOO_HIGH")
 
@@ -521,16 +525,17 @@ class CryoconControllerTests(unittest.TestCase):
         transport.commands.clear()
         with self.assertRaises(SafetyViolation) as hold_caught:
             controller.hold(control="loop_1")
-        self.assertEqual(hold_caught.exception.code, "CRYOCON_TARGET_LIMIT")
-        self.assertEqual(transport.commands, ["INPUT? A;:INPUT A:UNITS?;ALARM?"])
+        self.assertEqual(hold_caught.exception.code, "CRYOCON_INPUT_A_HIGH_LIMIT")
+        self.assertEqual(transport.commands, [STATUS_QUERY])
 
         # Status validation rejects a controller setpoint above Temp A Maximum when CH A is primary.
         bad_setpoint_transport = FakeTransport(
             status=_status(temperature_a="300", temperature_b="297.25", setpoint="350", source="CHA", ramping="NO")
         )
         bad_controller = self._controller(bad_setpoint_transport, config=config)
+        bad_controller.open()
         with self.assertRaises(SafetyViolation) as status_caught:
-            bad_controller.open()
+            bad_controller.read_status()
         self.assertEqual(status_caught.exception.code, "CRYOCON_TARGET_LIMIT")
 
         # Primary B is independent of Temp A max so 350 K target remains allowed.
@@ -664,6 +669,123 @@ class CryoconControllerTests(unittest.TestCase):
                     {"channels": {"C": {"kind": "user", "index": 1}}},
                 )
             self.assertEqual(bad_ch.exception.code, "CRYOCON_INVALID_SETUP")
+
+    def test_missing_temperatures_are_null_and_do_not_close_the_session(self) -> None:
+        transport = FakeTransport(
+            status=_status(temperature_a="----", temperature_b="----"),
+            measurement_temperature="----",
+        )
+        controller = self._controller(transport)
+        controller.open()
+        reading = controller.read_status()
+        self.assertIsNone(reading["value"])
+        self.assertIsNone(reading["auxiliary"]["temp_a"])
+        self.assertFalse(reading["ready"])
+        self.assertEqual(controller.read_measurement(), {"value": None})
+        transport.commands.clear()
+        with self.assertRaises(SafetyViolation):
+            controller.set_target(5, 1, control="loop_1")
+        self.assertEqual(transport.commands, [STATUS_QUERY])
+        self.assertFalse(transport.closed)
+        transport.status = _status()
+        self.assertEqual(controller.read_status()["value"], 4.2)
+
+    def test_missing_auxiliary_temperature_allows_ready_set_target_and_hold(self) -> None:
+        for primary in ("A", "B"):
+            with self.subTest(primary=primary):
+                auxiliary = "B" if primary == "A" else "A"
+                config = _config(auxiliary_readings=[f"temp_{auxiliary.lower()}"])
+                config.main_reading = f"temp_{primary.lower()}"
+                transport = FakeTransport(status=_status(
+                    temperature_a="4.2" if primary == "A" else "----",
+                    temperature_b="4.2" if primary == "B" else "----",
+                    source=primary,
+                ))
+                controller = self._controller(transport, config=config)
+                controller.open()
+                reading = controller.read_status()
+                self.assertTrue(reading["ready"])
+                self.assertIsNone(reading["auxiliary"][f"temp_{auxiliary.lower()}"])
+                controller.set_target(5, 1, control="loop_1")
+                self.assertEqual(transport.commands[-1], "LOOP 1:SETPT 5;SETPT?")
+                controller.hold(control="loop_1")
+                held = "4.2" if primary == "A" else "5.5"
+                self.assertEqual(transport.commands[-1], f"LOOP 1:SETPT {held};SETPT?")
+                self.assertFalse(transport.closed)
+
+    def test_missing_primary_temperature_blocks_set_target_and_hold(self) -> None:
+        for primary in ("A", "B"):
+            with self.subTest(primary=primary):
+                config = _config()
+                config.main_reading = f"temp_{primary.lower()}"
+                transport = FakeTransport(status=_status(
+                    temperature_a="----" if primary == "A" else "4.2",
+                    temperature_b="----" if primary == "B" else "4.2",
+                    source=primary,
+                ))
+                controller = self._controller(transport, config=config)
+                controller.open()
+                self.assertFalse(controller.read_status()["ready"])
+                for action in (
+                    lambda: controller.set_target(5, 1, control="loop_1"),
+                    lambda: controller.hold(control="loop_1"),
+                ):
+                    transport.commands.clear()
+                    with self.assertRaises(SafetyViolation) as caught:
+                        action()
+                    self.assertEqual(caught.exception.code, "CRYOCON_SENSOR_FAULT")
+                    self.assertEqual(caught.exception.context, primary)
+                    self.assertEqual(transport.commands, [STATUS_QUERY])
+                self.assertFalse(transport.closed)
+
+    def test_inactive_control_states_can_be_read_but_cannot_control(self) -> None:
+        for options in (
+            {"control": "OFF"},
+            {"heater_range": "OFF"},
+            {"loop_type": "OFF"},
+            {"source": "A"},
+        ):
+            with self.subTest(options=options):
+                transport = FakeTransport(status=_status(**options))
+                controller = self._controller(transport)
+                controller.open()
+                reading = controller.read_status()
+                self.assertEqual(reading["value"], 4.2)
+                self.assertFalse(reading["ready"])
+                for action in (
+                    lambda: controller.set_target(5, 1, control="loop_1"),
+                    lambda: controller.hold(control="loop_1"),
+                ):
+                    transport.commands.clear()
+                    with self.assertRaises(SafetyViolation):
+                        action()
+                    self.assertEqual(transport.commands, [STATUS_QUERY])
+                self.assertFalse(transport.closed)
+
+    def test_invalid_readback_and_transport_failure_have_different_codes(self) -> None:
+        from unittest.mock import patch
+
+        transport = FakeTransport()
+        controller = self._controller(transport)
+        controller.open()
+        for error, code in (
+            ("bad;status", "CRYOCON_INVALID_READBACK"),
+            (_status(temperature_b="nan"), "CRYOCON_INVALID_READBACK"),
+            (_status(temperature_b="bad"), "CRYOCON_INVALID_READBACK"),
+        ):
+            with self.subTest(error=error):
+                transport.status = error
+                with self.assertRaises(InstrumentError) as caught:
+                    controller.read_status()
+                self.assertEqual(caught.exception.code, code)
+                self.assertFalse(transport.closed)
+        with patch.object(transport, "query", side_effect=OSError("link lost")):
+            with self.assertRaises(InstrumentError) as caught:
+                controller.read_status()
+            self.assertEqual(caught.exception.code, "CRYOCON_COMMUNICATION_FAILED")
+        with patch.object(transport, "query", side_effect=ValueError("driver bug")):
+            with self.assertRaisesRegex(ValueError, "driver bug"):
+                controller.read_status()
 
 
 if __name__ == "__main__":

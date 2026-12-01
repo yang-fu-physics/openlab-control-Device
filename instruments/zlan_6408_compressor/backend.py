@@ -105,7 +105,14 @@ class ZlanRelayController(SystemInstrument):
         try:
             self._transport = self._connect()
             self._read_state()
-        except (OSError, ZlanProtocolError) as exc:
+        except ZlanProtocolError as exc:
+            self.close()
+            raise InstrumentError(
+                f"Invalid ZLAN response: {exc}",
+                "ZLAN_INVALID_RESPONSE",
+                self._address,
+            ) from exc
+        except OSError as exc:
             self.close()
             raise InstrumentError(
                 f"Could not connect to ZLAN: {exc}",
@@ -121,7 +128,13 @@ class ZlanRelayController(SystemInstrument):
     def read_status(self) -> dict[str, float | None]:
         try:
             return {"value": self._read_state()}
-        except (OSError, ZlanProtocolError) as exc:
+        except ZlanProtocolError as exc:
+            raise InstrumentError(
+                f"Invalid ZLAN response: {exc}",
+                "ZLAN_INVALID_RESPONSE",
+                self._address,
+            ) from exc
+        except OSError as exc:
             raise InstrumentError(
                 f"Could not read ZLAN status: {exc}",
                 "ZLAN_STATUS_READ_FAILED",
@@ -171,7 +184,13 @@ class ZlanRelayController(SystemInstrument):
                     continue
             try:
                 self._transport.write_output(channel, enabled)
-            except (OSError, ZlanProtocolError) as exc:
+            except ZlanProtocolError as exc:
+                raise InstrumentError(
+                    f"{command_id} step {index + 1} DO{channel}: {exc}",
+                    "ZLAN_INVALID_RESPONSE",
+                    self._address,
+                ) from exc
+            except OSError as exc:
                 failures.append(f"step {index + 1} DO{channel} unconfirmed: {exc}")
                 # 迟到的回包不能用于下一步。丢弃连接，不重发本步。
                 self.close()

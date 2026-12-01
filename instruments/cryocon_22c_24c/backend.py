@@ -9,6 +9,8 @@ from pathlib import Path
 import tomllib
 from typing import Any
 
+from pyvisa.errors import VisaIOError
+
 from labcontrol.instruments.base import InstrumentError, SystemInstrument, SafetyViolation
 
 from . import cryocon_22c_24c as instrument
@@ -37,7 +39,6 @@ class Cryocon22C24CController(SystemInstrument):
         super().__init__(config)
         self._transport_factory = transport_factory
         self._transport: instrument.QueryTransport | None = None
-        self._status_validated = False
         self._model = "24C"
         self._address = config.address
         primary_input = {"temp_a": "A", "temp_b": "B"}.get(config.main_reading)
@@ -69,11 +70,11 @@ class Cryocon22C24CController(SystemInstrument):
             config.operation_timeout_seconds,
             "operation_timeout_seconds",
         )
-        minimum_operation_timeout = self._io_timeout * 7.0 + 0.5
+        minimum_operation_timeout = self._io_timeout * 8.0 + 0.5
         if operation_timeout <= minimum_operation_timeout:
             raise InstrumentError(
                 f"Instrument I/O timeout setting is too high: "
-                f"seven VISA I/O timeouts of {self._io_timeout:g} s plus 0.5 s "
+                f"eight VISA I/O timeouts of {self._io_timeout:g} s plus 0.5 s "
                 f"need {minimum_operation_timeout:g} s for Hold; "
                 f"must be less than {operation_timeout:g} s. "
                 "Reduce the I/O timeout in Instrument Scanner.",
@@ -90,7 +91,7 @@ class Cryocon22C24CController(SystemInstrument):
         self._staged_pid: tuple[Path, tuple[PIDZone, ...]] | None = None
 
     def open(self) -> None:
-        """建立 VISA 会话并只读验证型号、传感器和 Loop 1 状态。"""
+        """建立 VISA 会话并只读验证型号和响应格式。"""
 
         if self._transport is not None:
             return
@@ -118,7 +119,16 @@ class Cryocon22C24CController(SystemInstrument):
             self._model = normalized_model
             self._transport = transport
             # 首次状态检查也不得修改已经手动完成的仪表设置。
-            self.read_status()
+            self._read_status()
+        except (OSError, VisaIOError) as exc:
+            self._transport = None
+            if transport is not None:
+                transport.close()
+            raise InstrumentError(
+                f"Cryo-con communication failed: {exc}",
+                "CRYOCON_COMMUNICATION_FAILED",
+                self._address,
+            ) from exc
         except Exception:
             self._transport = None
             if transport is not None:
@@ -129,29 +139,31 @@ class Cryocon22C24CController(SystemInstrument):
         """只关闭通讯句柄；不关闭输出、不更改设定值或 Loop 类型。"""
 
         transport, self._transport = self._transport, None
-        self._status_validated = False
         self._staged_pid = None
         if transport is not None:
             transport.close()
 
-    def read_status(self) -> dict[str, object]:
-        """读取所选主温度，以及 A/B、加热输出和量程附加读数。"""
-
+    def _read_status(self) -> instrument.ControllerReadback:
         transport = self._require_transport()
         try:
-            status = instrument.read_status(transport)
+            return instrument.read_status(transport)
         except instrument.CryoconProtocolError as exc:
             raise SafetyViolation(
                 str(exc),
                 "CRYOCON_INVALID_READBACK",
                 self._address,
             ) from exc
-        except Exception as exc:
+        except (OSError, VisaIOError) as exc:
             raise InstrumentError(
                 f"Cryo-con communication failed: {exc}",
                 "CRYOCON_COMMUNICATION_FAILED",
                 self._address,
             ) from exc
+
+    def read_status(self) -> dict[str, object]:
+        """读取所选主温度，以及 A/B、加热输出和量程附加读数。"""
+
+        status = self._read_status()
         self._validate_status(status)
         ramping = status.ramping.strip().upper() in {"ON", "YES"}
         auxiliary = {
@@ -160,13 +172,20 @@ class Cryocon22C24CController(SystemInstrument):
             "heater_output": status.heater_output_percent,
             "heater_range": status.heater_range.strip().upper(),
         }
-        self._status_validated = True
+        temperature = status.temperature_a if self._primary_input == "A" else status.temperature_b
         return {
-            "value": status.temperature_a if self._primary_input == "A" else status.temperature_b,
+            "value": temperature,
             "target": status.setpoint,
             "rate": status.rate,
             "moving": ramping,
-            "ready": not ramping,
+            "ready": (
+                not ramping
+                and temperature is not None
+                and status.control.strip().upper() == "ON"
+                and status.loop_type.strip().upper() == "RAMPP"
+                and status.loop_source.strip().upper() in {self._primary_input, f"CH{self._primary_input}"}
+                and status.heater_range.strip().upper() != "OFF"
+            ),
             "auxiliary": {
                 key: value
                 for key, value in auxiliary.items()
@@ -178,12 +197,6 @@ class Cryocon22C24CController(SystemInstrument):
         """测量行只查询所选主温度，其余状态留给常规安全轮询。"""
 
         transport = self._require_transport()
-        if not self._status_validated:
-            raise InstrumentError(
-                "Cryo-con has no validated full status snapshot",
-                "CRYOCON_STATUS_UNAVAILABLE",
-                self._address,
-            )
         try:
             temperature = instrument.read_measurement_temperature(
                 transport, self._primary_input
@@ -194,7 +207,7 @@ class Cryocon22C24CController(SystemInstrument):
                 "CRYOCON_INVALID_READBACK",
                 self._address,
             ) from exc
-        except Exception as exc:
+        except (OSError, VisaIOError) as exc:
             raise InstrumentError(
                 f"Cryo-con measurement read failed: {exc}",
                 "CRYOCON_COMMUNICATION_FAILED",
@@ -215,6 +228,7 @@ class Cryocon22C24CController(SystemInstrument):
         del mode, control
         target = self._bounded_target(value)
         rate = self._bounded_rate(rate_per_minute)
+        self._validate_status(self._read_status(), for_control=True)
         self._apply_pid_and_target(target, rate)
 
     def hold(self, *, control: str) -> None:
@@ -222,6 +236,7 @@ class Cryocon22C24CController(SystemInstrument):
 
         del control
         transport = self._require_transport()
+        self._validate_status(self._read_status(), for_control=True)
         try:
             current, unit, alarm = instrument.read_temperature(transport, self._primary_input)
         except instrument.CryoconProtocolError as exc:
@@ -230,13 +245,13 @@ class Cryocon22C24CController(SystemInstrument):
                 "CRYOCON_INVALID_READBACK",
                 self._address,
             ) from exc
-        except Exception as exc:
+        except (OSError, VisaIOError) as exc:
             raise InstrumentError(
                 f"Cryo-con communication failed during hold: {exc}",
-                "INSTRUMENT_WRITE_RESULT_UNKNOWN",
+                "CRYOCON_COMMUNICATION_FAILED",
                 self._address,
             ) from exc
-        self._validate_channel(self._primary_input, current, unit, alarm)
+        self._validate_channel(self._primary_input, current, unit, alarm, required=True)
         target = self._bounded_target(current)
         # Hold 仍使用正速率；设定点等于当前值后仪表会停止继续爬升。
         rate = self._bounded_rate(self._hold_rate)
@@ -541,7 +556,13 @@ class Cryocon22C24CController(SystemInstrument):
                         parameter,
                         requested,
                     )
-        except Exception as exc:
+        except instrument.CryoconProtocolError as exc:
+            raise SafetyViolation(
+                str(exc),
+                "CRYOCON_INVALID_READBACK",
+                f"{self._address}:{parameter}",
+            ) from exc
+        except (OSError, VisaIOError) as exc:
             raise InstrumentError(
                 f"Cryo-con write or readback confirmation failed: {exc}",
                 "INSTRUMENT_WRITE_RESULT_UNKNOWN",
@@ -551,45 +572,51 @@ class Cryocon22C24CController(SystemInstrument):
     def _validate_status(
         self,
         status: instrument.ControllerReadback,
+        *,
+        for_control: bool = False,
     ) -> None:
         self._validate_channel(
             "A",
             status.temperature_a,
             status.unit_a,
             status.alarm_a,
+            required=for_control and self._primary_input == "A",
         )
         self._validate_channel(
             "B",
             status.temperature_b,
             status.unit_b,
             status.alarm_b,
+            required=for_control and self._primary_input == "B",
         )
-        if status.temperature_a > self._monitor_max:
+        if status.temperature_a is not None and status.temperature_a > self._monitor_max:
             raise SafetyViolation(
                 f"Input A is {status.temperature_a:g} K, above the "
                 f"software limit {self._monitor_max:g} K",
                 "CRYOCON_INPUT_A_HIGH_LIMIT",
                 "A",
             )
-        if status.loop_source.strip().upper() not in {self._primary_input, f"CH{self._primary_input}"}:
+        if for_control and status.loop_source.strip().upper() not in {self._primary_input, f"CH{self._primary_input}"}:
             self._configuration_fault(
                 f"Loop 1 source is {status.loop_source!r}, expected input {self._primary_input}"
             )
-        if status.loop_type.strip().upper() != "RAMPP":
+        if for_control and status.loop_type.strip().upper() != "RAMPP":
             self._configuration_fault(
                 f"Loop 1 type is {status.loop_type!r}, expected RAMPP"
             )
-        if status.control.strip().upper() != "ON":
+        if for_control and status.control.strip().upper() != "ON":
             self._configuration_fault("Controller reports CONTROL OFF")
         if status.ramping.strip().upper() not in {"ON", "OFF", "YES", "NO"}:
             self._configuration_fault(
                 f"Invalid Loop 1 ramp state {status.ramping!r}"
             )
         heater_range = status.heater_range.strip().upper()
-        if heater_range not in {"LOW", "MID", "HI"}:
+        if heater_range not in {"LOW", "MID", "HI", "OFF"}:
             self._configuration_fault(
                 f"Invalid heater range {status.heater_range!r}"
             )
+        if for_control and heater_range == "OFF":
+            self._configuration_fault("Loop 1 heater range is OFF")
         if not 0.0 <= status.heater_output_percent <= 100.0:
             self._configuration_fault(
                 f"Invalid heater output {status.heater_output_percent!r}%"
@@ -602,22 +629,25 @@ class Cryocon22C24CController(SystemInstrument):
                 "loop1",
             )
         self._bounded_target(status.setpoint)
-        self._bounded_rate(status.rate)
+        if for_control:
+            self._bounded_rate(status.rate)
 
     def _validate_channel(
         self,
         channel: str,
-        temperature: float,
+        temperature: float | None,
         unit: str,
         alarm: str,
+        *,
+        required: bool = False,
     ) -> None:
         if unit.strip().upper() != "K":
             self._configuration_fault(
                 f"Input {channel} unit is {unit!r}, expected K"
             )
-        if not math.isfinite(temperature):
+        if required and temperature is None:
             raise SafetyViolation(
-                f"Input {channel} returned a non-finite temperature",
+                f"Input {channel} has no temperature reading",
                 "CRYOCON_SENSOR_FAULT",
                 channel,
             )
