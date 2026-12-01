@@ -10,6 +10,88 @@ USB 虚拟串口使用 `ASRL…::INSTR` 地址，8N1、LF 终止符，波特率�
 可选 9600、19200、38400、57600、115200；同时保留 USB、LAN/TCP 和 GPIB VISA 地址支持。
 若面板波特率不是默认 9600，Instrument Scanner 自动扫描可能无法识别，可手动填写 `ASRL` 地址并在配置中选择对应波特率。
 
+
+<!-- sequence-guide:start -->
+<a id="sequence-guide"></a>
+## 运行总图与指令分图
+
+总图先定位 A—D 阶段，分图按当前代码列出指令、读回条件、等待和异常去向。图中的参数来自现场配置或本次 Apply；长指令换行只为排版，垂直距离不表示真实耗时。
+
+![运行总图](docs/sequence-overview.svg)
+
+| 入口 | 分图 | 重点 |
+| --- | --- | --- |
+| A | [只读连接](#sequence-a) | 身份与首轮状态，不写控制设置 |
+| B | [轮询与即时测温](#sequence-b) | 一条复合状态查询与独立测量查询 |
+| C | [PID、设温与 Hold](#sequence-c) | 按目标选择 PID 区，先确认每项再继续 |
+| D | [故障与连接释放](#sequence-d) | 不确定写入不重放，关闭不改控制状态 |
+
+### 时间与连接边界
+
+| 类型 | 当前值或来源 | 检查含义 |
+| --- | --- | --- |
+| I/O 超时 | io_timeout_seconds，默认 1.0 s | 单次 VISA query 上限；Hold 的预算需覆盖 8 次 I/O + 0.5 s。 |
+| 保持速率 | hold_rate_per_minute，默认 1.0 K/min | 写入控制器的正速率，不是等待时间。 |
+| 轮询 / 命令间隔 | 核心轮询配置；驱动无固定 sleep | 复合写入/查询同步消费回包，不能额外假定最小间隔。 |
+
+默认主温度配置和已有现场设置均以 instrument.toml / 实例配置为准。连接只读，不开启 CONTROL 或改变 RAMPP；这些前置状态必须在设温前已满足。close 只释放连接，不改设定点、输出或 Loop 类型。
+
+除明确标出的等待外，不假定驱动存在统一命令间隔；未增加 sleep 不表示 I/O 耗时为零。
+
+<a id="sequence-a"></a>
+### A：只读连接
+
+![A：只读连接](docs/sequence-a.svg)
+
+身份与首轮状态，不写控制设置。
+
+- **A01 · open**：身份/协议错误与 OS/VISA 通信错误分开上报；初始连接不修改现场控制配置。
+
+<a id="sequence-b"></a>
+### B：轮询与即时测温
+
+![B：轮询与即时测温](docs/sequence-b.svg)
+
+一条复合状态查询与独立测量查询。
+
+- **B01 · 完整状态（同一 query 字符串）**：上述多行拼成一次查询，返回 15 字段；---- 是缺读值，不能当作 0 K。
+- **B02 · 测量专用**：只读所选主温度，不携带辅助通道或完整状态查询；核心负责合并快照。
+
+<a id="sequence-c"></a>
+### C：PID、设温与 Hold
+
+![C：PID、设温与 Hold](docs/sequence-c.svg)
+
+按目标选择 PID 区，先确认每项再继续。
+
+- **C01 · 控制前置**：这些条件不符直接拒绝，不擅自修改模式；主输入缺读不能 Set/Hold。
+- **C02 · 按顺序写入并查询**：每条复合命令都读取并核对返回；PID 区上界含等号，RATE 必须先于最终目标。
+- **C03 · hold**：不写 CONTROL OFF 或 LOOP TYPE；不能用前面板旧缓存保持。
+- **C04 · 显式传感器曲线设置（可选）**：曲线操作来自设置面板，写入所选索引后立即回读，不属于 open 的自动动作。
+
+<a id="sequence-d"></a>
+### D：故障与连接释放
+
+![D：故障与连接释放](docs/sequence-d.svg)
+
+不确定写入不重放，关闭不改控制状态。
+
+- **D01 · 失败分流**：一项失败后不继续写后续 PID/目标；不重放结果未知的写命令。
+- **D02 · close**：无 CONTROL OFF、无目标/回路类型改写；Stop 也不自动代替显式 Hold。
+
+### 代码与离线核对
+
+协议与流程来源：[backend.py](backend.py)、[cryocon_22c_24c.py](cryocon_22c_24c.py)、[instrument.toml](instrument.toml)。
+
+对应测试：[test_cryocon_22c_24c.py](../../tests/test_cryocon_22c_24c.py)。现有断言示例：
+
+- `test_connect_is_read_only_and_accepts_22c_or_24c`
+- `test_sensor_alarm_or_input_a_high_limit_is_immediate_safety_error`
+
+2026-12-02，以本仓库 `main` 的 `02d17f5` 和配套核心 `9748c93` 核对；device 仓库全套离线测试 **62 项通过**。这是全仓库的代码/假通讯验证结果，不是本型号的实机认证，也不是每条现场指令已验证的承诺。
+
+<!-- sequence-guide:end -->
+
 ## 配置
 
 把完整目录放入 System Instruments 目录，在 Instrument Scanner 中选择资源、

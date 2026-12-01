@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="893" viewBox="0 0 1040 893" role="img" aria-labelledby="title desc">
+<title id="title">C · Cryo-con 22C / 24C · PID、设温与 Hold</title><desc id="desc">系统仪表 · 按目标选择 PID 区，先确认每项再继续。只描述当前实现；图中距离不代表时间，分支按条件执行。图 A 到 D 对应 README 的分图。</desc>
+<defs><style>
+text { font-family:'Microsoft YaHei','Segoe UI',sans-serif; fill:#1E293B; }
+.title { font-size:18px; font-weight:600; fill:#0F172A; }
+.small { font-size:12px; fill:#64748B; }
+.head { font-size:13px; font-weight:600; fill:#0F172A; }
+.code { font-family:Consolas,'Microsoft YaHei',monospace; font-size:12px; fill:#1E293B; }
+.note { font-size:12px; fill:#475569; }
+.fixed { fill:#0F766E; } .config { fill:#1D4ED8; } .timeout { fill:#92400E; }
+</style>
+<marker id="amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M1 1 L9 5 L1 9 Z" fill="#D97706"/></marker>
+<marker id="blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M1 1 L9 5 L1 9 Z" fill="#2563EB"/></marker>
+</defs>
+<rect x="1" y="1" width="1038" height="891" rx="14" fill="#FFFFFF" stroke="#E2E8F0"/>
+<text x="28" y="34" class="title">C · Cryo-con 22C / 24C · PID、设温与 Hold</text>
+<text x="28" y="59" class="small">系统仪表 · 按目标选择 PID 区，先确认每项再继续</text>
+<text x="28" y="80" class="small">W=写入，Q=查询并读取；长指令换行仅为排版。块内自上而下执行，条件分支只执行匹配的一支。</text>
+<rect x="55" y="101" width="220" height="49" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+<text x="165" y="123" text-anchor="middle" class="head">主框架 / 调度与事件</text>
+<text x="165" y="141" text-anchor="middle" class="small">界面不直接持有硬件连接</text>
+<rect x="400" y="101" width="220" height="49" rx="10" fill="#FFFFFF" stroke="#5EEAD4" stroke-dasharray="5 3"/>
+<text x="510" y="123" text-anchor="middle" class="head">系统仪表后端</text>
+<text x="510" y="141" text-anchor="middle" class="small">独立子进程 · 同一实例请求串行</text>
+<rect x="720" y="101" width="295" height="49" rx="10" fill="#FFFFFF" stroke="#FCD34D"/>
+<text x="867" y="123" text-anchor="middle" class="head">22C / 24C · Loop 1 + A/B 输入</text>
+<text x="867" y="141" text-anchor="middle" class="small">只交换本驱动所需的通信与状态</text>
+<line x1="165" y1="151" x2="165" y2="827" stroke="#CBD5E1" stroke-width="1.1" stroke-dasharray="4 4"/><line x1="510" y1="151" x2="510" y2="827" stroke="#CBD5E1" stroke-width="1.1" stroke-dasharray="4 4"/><line x1="870" y1="151" x2="870" y2="827" stroke="#CBD5E1" stroke-width="1.1" stroke-dasharray="4 4"/>
+<text x="35" y="191" class="head">C01 · 控制前置</text>
+<text x="522" y="213" class="code">校验目标与速率</text>
+<text x="522" y="231" class="code">读完整状态；校验单位与报警</text>
+<text x="522" y="249" class="code">要求 CONTROL ON、TYPE RAMPP</text>
+<text x="522" y="267" class="code">要求 Loop SOURCE 正确、RANGE 非 OFF</text>
+<line x1="515" y1="278" x2="865" y2="278" stroke="#D97706" stroke-width="1.4" marker-end="url(#amber)"/>
+<text x="40" y="301" class="note">这些条件不符直接拒绝，不擅自修改模式；主输入缺读不能 Set/Hold。</text>
+<text x="35" y="346" class="head">C02 · 按顺序写入并查询</text>
+<text x="522" y="368" class="code">LOOP 1:PGAIN &lt;P&gt;;PGAIN?</text>
+<text x="522" y="386" class="code">LOOP 1:IGAIN &lt;I&gt;;IGAIN?</text>
+<text x="522" y="404" class="code">LOOP 1:DGAIN &lt;D&gt;;DGAIN?</text>
+<text x="522" y="422" class="code">可选 LOOP 1:RANGE &lt;range&gt;;RANGE?</text>
+<text x="522" y="440" class="code">LOOP 1:RATE &lt;rate&gt;;RATE?</text>
+<text x="522" y="458" class="code">LOOP 1:SETPT &lt;target&gt;;SETPT?</text>
+<line x1="515" y1="469" x2="865" y2="469" stroke="#D97706" stroke-width="1.4" marker-end="url(#amber)"/>
+<text x="40" y="492" class="note">每条复合命令都读取并核对返回；PID 区上界含等号，RATE 必须先于最终目标。</text>
+<text x="35" y="537" class="head">C03 · hold</text>
+<text x="522" y="559" class="code">先重新核对完整状态</text>
+<text x="522" y="577" class="code">Q INPUT? &lt;ch&gt;;:INPUT &lt;ch&gt;:UNITS?;ALARM?</text>
+<text x="522" y="595" class="code">用即时主温度作目标，正 hold_rate</text>
+<text x="522" y="613" class="code">执行 C02 同一 PID / RATE / SETPT 顺序</text>
+<line x1="515" y1="624" x2="865" y2="624" stroke="#D97706" stroke-width="1.4" marker-end="url(#amber)"/>
+<text x="40" y="647" class="note">不写 CONTROL OFF 或 LOOP TYPE；不能用前面板旧缓存保持。</text>
+<text x="35" y="692" class="head">C04 · 显式传感器曲线设置（可选）</text>
+<text x="522" y="714" class="code">Q INPUT &lt;ch&gt;:ISENIX?;USENIX?</text>
+<text x="522" y="732" class="code">INPUT &lt;ch&gt;:ISENIX &lt;i&gt;;ISENIX?</text>
+<text x="522" y="750" class="code">或 INPUT &lt;ch&gt;:USENIX &lt;i&gt;;USENIX?</text>
+<line x1="515" y1="761" x2="865" y2="761" stroke="#D97706" stroke-width="1.4" marker-end="url(#amber)"/>
+<text x="40" y="784" class="note">曲线操作来自设置面板，写入所选索引后立即回读，不属于 open 的自动动作。</text>
+<line x1="28" y1="844" x2="1012" y2="844" stroke="#E2E8F0"/>
+<text x="28" y="864" class="small">按代码核对：2026-12-02。固定等待、配置等待与 I/O 超时分别标注；不把无额外 sleep 当作零耗时。</text>
+<text x="28" y="881" class="small">此图与对应 README / 源码共同阅读；离线测试不能确认实际接线、真实建立时间或物理输出已安全。</text></svg>

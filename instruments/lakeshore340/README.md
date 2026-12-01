@@ -55,6 +55,87 @@ fields in this manifest; the already-published v0.20.5 build does not.
 OpenLab rejects excess digits before writing; it does not round user-entered
 setpoints or ramps. Hold Current uses the nearest supported setpoint.
 
+
+<!-- sequence-guide:start -->
+<a id="sequence-guide"></a>
+## 运行总图与指令分图
+
+总图先定位 A—D 阶段，分图按当前代码列出指令、读回条件、等待和异常去向。图中的参数来自现场配置或本次 Apply；长指令换行只为排版，垂直距离不表示真实耗时。
+
+![运行总图](docs/sequence-overview.svg)
+
+| 入口 | 分图 | 重点 |
+| --- | --- | --- |
+| A | [只读连接](#sequence-a) | 确认身份、回路输入与 kelvin 配置 |
+| B | [轮询与即时读数](#sequence-b) | 状态快照与测量读取走不同查询链 |
+| C | [设温与 Hold](#sequence-c) | 所有活动回路的写入顺序与即时保持 |
+| D | [故障与关闭](#sequence-d) | 通信恢复由框架管理，关闭不改实验目标 |
+
+### 时间与连接边界
+
+| 类型 | 当前值或来源 | 检查含义 |
+| --- | --- | --- |
+| I/O 超时 | visa_timeout_ms，默认 1000 ms | 必须小于核心 operation_timeout_seconds。 |
+| 轮询 / 判稳 | 核心 poll / control_poll 配置 | 状态采样间隔与判稳窗口由框架调度，不是驱动中的 sleep。 |
+| 设置间隔 | 无额外固定 sleep | RAMP / SETP 是顺序写入，本驱动 set_target 不附加写后查询。 |
+
+同一 Model 340 的多面板、A/B 输入与两个控制回路共用一进程一会话。默认两回路启用；禁用 Loop 2 时不查询或写入其控制状态。SEQ Stop、完成和关闭连接不会自动发送 Set/Hold 或切断加热输出。
+
+除明确标出的等待外，不假定驱动存在统一命令间隔；未增加 sleep 不表示 I/O 耗时为零。
+
+<a id="sequence-a"></a>
+### A：只读连接
+
+![A：只读连接](docs/sequence-a.svg)
+
+确认身份、回路输入与 kelvin 配置。
+
+- **A01 · open**：身份不符立即关闭，不发送温控写命令。
+- **A02 · 每个活动回路**：这里只读现有设置，不擅自启用回路或修改单位。
+
+<a id="sequence-b"></a>
+### B：轮询与即时读数
+
+![B：轮询与即时读数](docs/sequence-b.svg)
+
+状态快照与测量读取走不同查询链。
+
+- **B01 · 温度与输入状态**：所需角色输入故障为 SafetyViolation；非必需输入可为 None；旧读数标志按代码单独处理。
+- **B02 · 完整状态剩余字段**：测量专用读取只取需要的温度与输入状态，不把旧辅助字段混入本次即时结果。
+
+<a id="sequence-c"></a>
+### C：设温与 Hold
+
+![C：设温与 Hold](docs/sequence-c.svg)
+
+所有活动回路的写入顺序与即时保持。
+
+- **C01 · set_target**：先发所有速率，再发所有目标；驱动没有在本函数中逐条读回，随后轮询提供状态。
+- **C02 · hold**：不用缓存或猜测的零值；健康回路先保持，再报告故障输入的 SafetyViolation。
+- **C03 · 操作者曲线设置（可选）**：由设置面板显式操作触发，不属于普通 open 或后台轮询。
+
+<a id="sequence-d"></a>
+### D：故障与关闭
+
+![D：故障与关闭](docs/sequence-d.svg)
+
+通信恢复由框架管理，关闭不改实验目标。
+
+- **D01 · 错误分类**：重连不能掩盖协议或安全错误；同一端口操作仍经核心串行队列。
+- **D02 · close**：不发送 SETP、RAMP、Hold 或加热关闭命令；硬件保持自己的控制状态。
+
+### 代码与离线核对
+
+协议与流程来源：[backend.py](backend.py)、[instrument.toml](instrument.toml)。
+
+对应测试：[test_lakeshore340.py](../../tests/test_lakeshore340.py)。现有断言示例：
+
+- `test_hold_holds_healthy_loops_before_raising_input_status_safety_error`
+
+2026-12-02，以本仓库 `main` 的 `02d17f5` 和配套核心 `9748c93` 核对；device 仓库全套离线测试 **62 项通过**。这是全仓库的代码/假通讯验证结果，不是本型号的实机认证，也不是每条现场指令已验证的承诺。
+
+<!-- sequence-guide:end -->
+
 ## Sensor Calibration Curves (Instrument Setup)
 
 Open **Instrument → Instrument Setup…** (or right-click any Lake Shore 340 panel)
