@@ -1,0 +1,166 @@
+id = "quantum_design"
+name = "Quantum Design MultiVu (PPMS / MPMS 3)"
+version = "0.1.0.dev1"
+api_version = "4"
+core_requires = ">=0.20.10,<0.21"
+backend = "backend:QuantumDesign"
+kinds = ["temperature", "field"]
+
+[[config_fields]]
+id = "platform"
+label = "MultiVu platform"
+type = "choice"
+default = "PPMS"
+options = ["PPMS", "MPMS3"]
+
+[[config_fields]]
+id = "dll_path"
+label = "QDInstrument.dll (absolute path)"
+type = "string"
+default = ""
+
+[[config_fields]]
+id = "remote"
+label = "Use QDInstrument_Server"
+type = "boolean"
+default = true
+
+[[config_fields]]
+id = "host"
+label = "Server IP"
+type = "string"
+default = "127.0.0.1"
+
+[[config_fields]]
+id = "port"
+label = "Server port"
+type = "integer"
+default = 11000
+min = 1
+max = 65535
+
+[[config_fields]]
+id = "temperature_source"
+label = "Sample temperature"
+type = "choice"
+default = "MultiVu"
+options = ["MultiVu", "PPMS verified $ALT_TEMP", "PPMS probe item"]
+
+[[config_fields]]
+id = "probe_item"
+label = "PPMS probe temperature item (bit, 0 = unset)"
+type = "integer"
+default = 0
+min = 0
+max = 29
+
+[[config_fields]]
+id = "motor_rates"
+label = "PPMS motor deg/min:slowdown pairs (comma separated)"
+type = "string"
+default = "unset"
+
+[[config_fields]]
+id = "temperature_approach"
+label = "Temperature approach"
+type = "choice"
+default = "NoOvershoot"
+options = ["FastSettle", "NoOvershoot"]
+
+[[config_fields]]
+id = "field_approach"
+label = "Field approach"
+type = "choice"
+default = "Linear"
+options = ["Linear", "NoOvershoot", "Oscillate"]
+
+[[config_fields]]
+id = "field_mode"
+label = "Field end mode (Persistent only on PPMS)"
+type = "choice"
+default = "Driven"
+options = ["Driven", "Persistent"]
+
+[[controls]]
+id = "temperature"
+label = "Temperature"
+
+[[controls]]
+id = "field"
+label = "Magnetic Field"
+
+[[controls]]
+id = "angle"
+label = "PPMS Horizontal Rotator"
+
+[[panels]]
+id = "temperature"
+label = "QD Temperature"
+template = "controller"
+control = "temperature"
+reading_options = ["temperature"]
+default_reading = "temperature"
+setpoint_decimals = 3
+rate_decimals = 2
+min_value = 1.8
+max_value = 300.0
+default_rate_per_minute = 1.0
+max_rate_per_minute = 10.0
+stability_tolerance = 0.05
+stability_max_slope_per_minute = 0.05
+stability_dwell_seconds = 5.0
+stability_timeout_seconds = 3600.0
+stability_window_seconds = 5.0
+
+[[panels]]
+id = "field"
+label = "QD Field"
+template = "controller"
+control = "field"
+reading_options = ["field"]
+default_reading = "field"
+setpoint_decimals = 1
+rate_decimals = 1
+min_value = -70000.0
+max_value = 70000.0
+default_rate_per_minute = 600.0
+max_rate_per_minute = 6000.0
+stability_tolerance = 5.0
+stability_max_slope_per_minute = 5.0
+stability_dwell_seconds = 3.0
+stability_timeout_seconds = 3600.0
+stability_window_seconds = 5.0
+
+[[panels]]
+id = "angle"
+label = "QD Rotator (disable for MPMS 3)"
+template = "controller"
+control = "angle"
+reading_options = ["angle"]
+default_reading = "angle"
+setpoint_decimals = 2
+rate_decimals = 3
+min_value = 0.0
+max_value = 360.0
+default_rate_per_minute = 60.0
+max_rate_per_minute = 60.0
+stability_tolerance = 0.1
+stability_max_slope_per_minute = 0.1
+stability_dwell_seconds = 1.0
+stability_timeout_seconds = 1800.0
+stability_window_seconds = 2.0
+
+[readings.temperature]
+label = "Sample temperature"
+unit = "K"
+decimals = 3
+
+[readings.field]
+label = "Magnetic field"
+unit = "Oe"
+decimals = 2
+
+[readings.angle]
+label = "Rotator angle"
+unit = "deg"
+decimals = 3
