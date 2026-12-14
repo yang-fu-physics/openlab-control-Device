@@ -32,7 +32,9 @@ Model 6000 使用离散减速码。按实际电机配置填写 `motor_rates`，�
 
 ## 回读与连接
 
-PPMS 温度和磁场分别用 TEMP? 和 FIELD? 核对目标与速率，磁场速率在 QD 接口处转换为 Oe/s。写入后允许短暂的设定值更新延迟，只重查，不重发。MPMS 3 的该 DLL 接口未提供目标查询，面板只记录本会话成功下发的目标和速率，重连后清空，不能用于确认其他客户端的操作。框架若无法核对断联前目标，会阻止自动恢复。
+PPMS 与 MPMS 3 的温度和磁场目标、速率由[框架 #30](https://github.com/yang-fu-physics/openlab-control/pull/30)按通道记录。请先更新至包含该改动的框架。首次设定前目标留空，Wait For 对未设目标的通道只执行延时。设定或 Hold 成功后，记录在本次程序运行内跨 SEQ 和自动重连保留，关闭程序后清空。磁场速率仅在写入 QD 时换算为 Oe/s。
+
+实际温度、磁场读数和稳定状态仍由 MultiVu 提供。框架不查询温度或磁场设定值，无法发现其他客户端改写目标，也不会在重连时自动重发设定。请避免多处同时控制。PPMS 转角仍使用电机位置和目标计数核对。
 
 设备状态故障、完整但非法的回读和写入结果不一致均单独报错。通信中断由框架处理，写入中断标记为结果未知。不要盲目重新操作，先在 MultiVu 确认现场状态。
 
@@ -40,4 +42,4 @@ PPMS 温度和磁场分别用 TEMP? 和 FIELD? 核对目标与速率，磁场速
 
 - [QD 应用说明 1070-210，第 5–7 页](https://qdusa.com/siteDocs/appNotes/1070-210.pdf)介绍了平台选择、探头 CFG 和 PPMS 的底层接口。
 - [QD 水平转角手册](https://www.nanophys.kth.se/nanolab/ppms/4307-004%20Dynacool%20Digital%20User%20Manual%20Set/15%201384-100%20Rev%20C0%20Horizontal%20Rotator%20Option%20User%27s%20Manual.pdf)第 2 章及附录 A 说明了探头接线和运动控制。
-- [QD MultiPyVu 3.8.1](https://pypi.org/project/MultiPyVu/3.8.1/) 的 CommandRotator、CommandTempSetPoints 和 CommandFieldSetPoints 用于核对 Model 6000 回包格式，运行时无需安装此包。
+- [QD MultiPyVu 3.8.1](https://pypi.org/project/MultiPyVu/3.8.1/) 的 CommandRotator 用于核对 Model 6000 转角回包格式，运行时无需安装此包。

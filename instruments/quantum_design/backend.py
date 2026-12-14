@@ -16,7 +16,7 @@ class QuantumDesign(SystemInstrument):
         self._panels = {p.control_id: p for p in config.panels if p.enabled}
         self._ppms = config.extras["platform"] == "PPMS"
         self._device = None
-        self._commands: dict[str, tuple[float, float]] = {}
+        self._angle_command: tuple[float, float] | None = None
         self._speeds: dict[float, int] = {}
 
     def _validate_configuration(self) -> None:
@@ -88,7 +88,7 @@ class QuantumDesign(SystemInstrument):
     def close(self) -> None:
         # QDInstrumentBase has no Close/Dispose. Release the worker's reference.
         self._device = None
-        self._commands.clear()
+        self._angle_command = None
         self._speeds.clear()
 
     def _call(self, method, *args, write=False):
@@ -168,36 +168,18 @@ class QuantumDesign(SystemInstrument):
             raise InstrumentError(f"Invalid {control}: {value}", "QD_READBACK")
         return value, ready, angle_target
 
-    def _setpoint(self, control: str) -> tuple[float, float]:
-        try:
-            if control == "temperature":
-                target, rate, _ = self._ppms_command("TEMP?").split(",")
-                rate_per_minute = float(rate)
-            else:
-                target, rate, _, _ = self._ppms_command("FIELD?").split(",")
-                rate_per_minute = float(rate) * 60
-            value = float(target)
-        except ValueError as exc:
-            raise InstrumentError(f"Invalid {control} setpoint: {exc}", "QD_READBACK") from exc
-        if not math.isfinite(value) or not 0 < rate_per_minute < math.inf:
-            raise InstrumentError(f"Invalid {control} setpoint or rate", "QD_READBACK")
-        return value, rate_per_minute
-
     def read_status(self) -> dict:
         readings = {}
         controls = {}
         for key in self._panels:
             readings[key], ready, angle_target = self._read(key)
+            state = dict(ready=ready, moving=not ready)
             if key == "angle":
-                target = angle_target
-                commanded, rate = self._commands.get(key, (None, None))
-                if commanded != target:
-                    rate = None
-            elif self._ppms:
-                target, rate = self._setpoint(key)
+                commanded, rate = self._angle_command or (None, None)
+                state.update(target=angle_target, rate=rate if commanded == angle_target else None)
             else:
-                target, rate = self._commands.get(key, (None, None))
-            controls[key] = dict(target=target, rate=rate, ready=ready, moving=not ready)
+                state["use_commanded_target"] = True
+            controls[key] = state
         return {
             "value": readings.pop(self.config.main_reading),
             "auxiliary": readings,
@@ -241,28 +223,19 @@ class QuantumDesign(SystemInstrument):
             if rate_per_minute not in self._speeds:
                 raise SafetyViolation("Rate not in PPMS motor table", "RATE_OUT_OF_RANGE")
             self._ppms_command(f"MOVE {value:.12g} 0 {self._speeds[rate_per_minute]}", write=True)
-        if not self._ppms:
-            self._commands[control] = (value, rate_per_minute)
+        if control != "angle":
             return
-        # MultiVu may acknowledge before the controller applies the target.
-        # Poll for adoption only. Never issue the write twice.
+        # The rotator reports its accepted position in motor counts.
         deadline = time.monotonic() + 2.0
         try:
             while True:
-                if control == "angle":
-                    _, _, actual = self._read(control)
-                    if abs(actual - value) <= self._panels[control].stability.tolerance:
-                        self._commands[control] = (actual, rate_per_minute)
-                        return
-                else:
-                    actual, rate = self._setpoint(control)
-                    if math.isclose(actual, value, abs_tol=1e-3) and math.isclose(
-                        rate, rate_per_minute, abs_tol=1e-3
-                    ):
-                        return
+                _, _, actual = self._read(control)
+                if abs(actual - value) <= self._panels[control].stability.tolerance:
+                    self._angle_command = (actual, rate_per_minute)
+                    return
                 if time.monotonic() >= deadline:
                     raise InstrumentError(
-                        f"{control} reports target {actual}, setpoint or rate differs from request",
+                        f"{control} reports target {actual}, expected {value}",
                         "QD_SETPOINT_MISMATCH",
                     )
                 time.sleep(0.2)
@@ -271,7 +244,7 @@ class QuantumDesign(SystemInstrument):
                 raise
             raise InstrumentError(str(exc), "INSTRUMENT_WRITE_RESULT_UNKNOWN") from exc
 
-    def hold(self, *, control: str) -> None:
+    def hold(self, *, control: str) -> dict[str, float] | None:
         if control not in self._panels:
             raise InstrumentError(f"Disabled QD control: {control}", "TARGET_NOT_CONTROLLABLE")
         current, _, _ = self._read(control)
@@ -279,3 +252,6 @@ class QuantumDesign(SystemInstrument):
         if not panel.min_value <= current <= panel.max_value:
             raise SafetyViolation(f"Cannot hold {control} at {current}", "TARGET_OUT_OF_RANGE")
         self._write(control, current, panel.default_rate_per_minute, hold=True)
+        if control != "angle":
+            return {"target": current, "rate": panel.default_rate_per_minute}
+        return None

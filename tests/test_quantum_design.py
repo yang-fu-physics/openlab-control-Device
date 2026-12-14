@@ -58,7 +58,6 @@ class QuantumDesignTests(unittest.TestCase):
         self.device.SetTemperature.return_value = 0
         self.device.SetField.return_value = 0
         self.responses = {
-            "TEMP?": "30.5,1,1", "FIELD?": "-500,10,0,1",
             "MOVECFG?": "1,0.01,360,1", "$MOVE?": "1200,1200,0,0",
         }
         self.device.SendPPMSCommand.side_effect = self.command
@@ -102,12 +101,15 @@ class QuantumDesignTests(unittest.TestCase):
         self.device.SetTemperature.assert_not_called()
         self.device.SetField.assert_not_called()
         self.assertEqual([c.args[0] for c in self.device.SendPPMSCommand.call_args_list],
-                         ["TEMP?", "FIELD?", "MOVECFG?", "$MOVE?"])
+                         ["MOVECFG?", "$MOVE?"])
         result = _reading_payload(qd.read_status())
         self.assertEqual(result["value"], 30.5)
         self.assertEqual(result["auxiliary"], {"angle": 12.0, "field": -500})
         self.assertTrue(all(state["ready"] for state in result["controls"].values()))
-        self.assertEqual(result["controls"]["field"]["rate"], 600)
+        for key in ("temperature", "field"):
+            self.assertTrue(result["controls"][key]["use_commanded_target"])
+            self.assertNotIn("target", result["controls"][key])
+            self.assertNotIn("rate", result["controls"][key])
         self.assertEqual(result["controls"]["angle"]["target"], 12)
         qd.close()
         qd.close()
@@ -119,8 +121,7 @@ class QuantumDesignTests(unittest.TestCase):
         qd.open()
         self.device.GetPPMSItem.return_value = (0, 25.75)
         self.assertEqual(qd.read_measurement()["value"], 25.75)
-        self.responses["TEMP?"] = "25.75,1,1"
-        qd.hold(control="temperature")
+        self.assertEqual(qd.hold(control="temperature"), {"target": 25.75, "rate": 1})
         self.device.SetTemperature.assert_called_once_with(25.75, 1, 1)
         self.assertEqual(self.device.GetPPMSItem.call_args.args[0], 21)
 
@@ -176,14 +177,14 @@ class QuantumDesignTests(unittest.TestCase):
         qd = self.driver(platform="MPMS3", remote=False)
         qd.open()
         self.factory.assert_called_once_with(3, False, "127.0.0.1", 11000)
-        self.assertIsNone(qd.read_status()["controls"]["field"]["target"])
+        self.assertTrue(qd.read_status()["controls"]["field"]["use_commanded_target"])
         qd.set_target(-350, 1200, control="field")
         qd.set_target(7.5, 2, control="temperature")
         self.device.SetField.assert_called_once_with(-350, 20, 0, 1)
         self.device.SetTemperature.assert_called_once_with(7.5, 2, 1)
-        self.assertEqual(qd.read_status()["controls"]["field"]["target"], -350)
+        self.assertNotIn("target", qd.read_status()["controls"]["field"])
         self.device.GetField.return_value = (0, 120, 6)
-        qd.hold(control="field")
+        self.assertEqual(qd.hold(control="field"), {"target": 120, "rate": 600})
         self.device.SetField.assert_called_with(120, 10, 1, 1)
         for operation in (lambda: qd.hold(control="angle"),
                           lambda: qd.set_target(0, 60, control="angle")):
@@ -191,7 +192,7 @@ class QuantumDesignTests(unittest.TestCase):
                 operation()
         qd.close()
         qd.open()
-        self.assertIsNone(qd.read_status()["controls"]["field"]["target"])
+        self.assertTrue(qd.read_status()["controls"]["field"]["use_commanded_target"])
         self.device.SendPPMSCommand.assert_not_called()
         self.device.GetPPMSItem.assert_not_called()
 
@@ -223,29 +224,22 @@ class QuantumDesignTests(unittest.TestCase):
         self.device.SetTemperature.assert_not_called()
         self.device.SetField.assert_not_called()
 
-    def test_ppms_field_conversion_and_mismatch_never_replayed(self):
-        qd = self.driver(("field",), field_mode="Persistent", field_approach="NoOvershoot")
+    def test_ppms_writes_use_framework_targets_without_setpoint_queries(self):
+        qd = self.driver(field_mode="Persistent", field_approach="NoOvershoot")
         qd.open()
-        self.device.GetTemperature.assert_not_called()
-        self.responses["FIELD?"] = "-1000,5,1,0"
         qd.set_target(-1000, 300, control="field")
-        self.device.SetField.assert_called_once_with(-1000, 5, 1, 0)
-        with self.assertRaisesRegex(InstrumentError, "differs"):
-            qd.set_target(-1000, 360, control="field")
-        self.assertEqual(self.device.SetField.call_count, 2)
-
-    def test_delayed_setpoint_is_queried_again_without_repeating_write(self):
-        qd = self.driver(("temperature",))
-        qd.open()
-        self.device.SendPPMSCommand.side_effect = [(0, "30,1,1", ""), (0, "35,2,1", "")]
         qd.set_target(35, 2, control="temperature")
+        self.device.SetField.assert_called_once_with(-1000, 5, 1, 0)
         self.device.SetTemperature.assert_called_once_with(35, 2, 1)
+        status = qd.read_status()
+        self.assertEqual(status["value"], 31.25)
+        self.assertEqual(status["auxiliary"]["field"], -500)
+        self.device.SendPPMSCommand.assert_not_called()
 
     def test_bad_frames_and_status_do_not_reconnect(self):
         qd = self.rotator()
         qd.open()
-        for key, bad in (("MOVECFG?", "1,nan,0,0"), ("$MOVE?", "---"),
-                         ("TEMP?", "4,inf,1"), ("FIELD?", "0,0,0,0")):
+        for key, bad in (("MOVECFG?", "1,nan,0,0"), ("$MOVE?", "---")):
             with patch.dict(self.responses, {key: bad}), self.assertRaises(InstrumentError) as raised:
                 qd.read_status()
             self.assertFalse(InstrumentManager._recoverable_read_error(raised.exception))
@@ -267,13 +261,28 @@ class QuantumDesignTests(unittest.TestCase):
             qd.read_status()
         self.assertTrue(InstrumentManager._recoverable_read_error(raised.exception))
 
-    def test_write_timeout_or_lost_confirmation_is_uncertain_and_never_replayed(self):
-        for failure in (self.device.SetTemperature, self.device.SendPPMSCommand):
-            qd = self.driver(("temperature",))
-            qd.open()
-            failure.side_effect = ClrFailure("System.TimeoutException")
-            with self.assertRaises(InstrumentError) as raised:
-                qd.set_target(35, 1, control="temperature")
-            self.assertTrue(InstrumentManager._uncertain_write_error(raised.exception))
-            self.device.SetTemperature.assert_called_once()
-            self.device.SetTemperature.reset_mock(side_effect=True)
+    def test_write_timeout_is_uncertain_and_never_replayed(self):
+        qd = self.driver(("temperature",))
+        qd.open()
+        self.device.SetTemperature.side_effect = ClrFailure("System.TimeoutException")
+        with self.assertRaises(InstrumentError) as raised:
+            qd.set_target(35, 1, control="temperature")
+        self.assertTrue(InstrumentManager._uncertain_write_error(raised.exception))
+        self.device.SetTemperature.assert_called_once()
+
+    def test_lost_angle_confirmation_never_replays_move(self):
+        qd = self.rotator()
+        qd.open()
+        commands = self.device.SendPPMSCommand
+        commands.reset_mock()
+        commands.side_effect = [
+            (0, self.responses["MOVECFG?"], ""),
+            (0, self.responses["$MOVE?"], ""),
+            (0, "", ""),
+            ClrFailure("System.TimeoutException"),
+        ]
+        with self.assertRaises(InstrumentError) as raised:
+            qd.set_target(45, 30, control="angle")
+        self.assertTrue(InstrumentManager._uncertain_write_error(raised.exception))
+        self.assertEqual([call.args[0] for call in commands.call_args_list],
+                         ["MOVECFG?", "$MOVE?", "MOVE 45 0 5", "MOVECFG?"])
